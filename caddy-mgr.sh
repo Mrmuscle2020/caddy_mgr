@@ -200,7 +200,7 @@ parse_current_webroot() {
         }
     ' "$CADDYFILE" 2>/dev/null)"
 
-    if [[ -n "$webroot" ]]; then
+    if [[ -n "$webroot" && "$webroot" != "/usr/share/caddy" ]]; then
         echo "$webroot"
     else
         echo "$DEFAULT_WEBROOT"
@@ -329,7 +329,7 @@ is_safe_webroot() {
         path="${path%/}"
     done
     case "$path" in
-        /|/var|/var/www|/etc|/root|/home|/usr|/bin|/sbin|/lib|/lib64|/opt|/tmp|/boot|/dev|/proc|/sys|/run)
+        /|/var|/var/www|/etc|/root|/home|/usr|/usr/*|/bin|/sbin|/lib|/lib64|/opt|/tmp|/boot|/dev|/proc|/sys|/run)
             return 1
             ;;
     esac
