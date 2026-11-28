@@ -4,6 +4,8 @@
 
 set -u
 
+readonly SCRIPT_VERSION="v1.2.0"
+readonly DEFAULT_SCRIPT_URL="https://raw.githubusercontent.com/Mrmuscle2020/caddy_mgr/main/caddy-mgr.sh"
 readonly SHORTCUT_PATH="/usr/local/bin/cm"
 readonly CADDYFILE="/etc/caddy/Caddyfile"
 readonly BACKUP_DIR="/etc/caddy/backups"
@@ -1440,6 +1442,120 @@ menu_diagnostics() {
 }
 
 # ------------------------------
+# 6. 更新脚本 & 7. 卸载脚本
+# ------------------------------
+
+self_update_script() {
+    if ! command -v curl >/dev/null 2>&1; then
+        print_err "未检测到 curl 命令，无法从 GitHub 下载更新（可先运行 apt install -y curl）"
+        return 1
+    fi
+
+    echo "=== 更新脚本 ==="
+    echo "  当前版本: ${SCRIPT_VERSION}"
+    echo "  更新源  : ${DEFAULT_SCRIPT_URL}"
+    echo ""
+
+    local tmp_script=""
+    tmp_script="$(mktemp /tmp/caddy-mgr.XXXXXX)"
+    print_info "正在从 GitHub 下载最新脚本..."
+
+    if ! curl -fsSL --max-time 20 "$DEFAULT_SCRIPT_URL" -o "$tmp_script"; then
+        print_err "下载失败！请检查网络连通性或仓库地址是否正确。"
+        rm -f "$tmp_script"
+        return 1
+    fi
+
+    if [[ ! -s "$tmp_script" ]]; then
+        print_err "下载到的文件为空，已取消更新"
+        rm -f "$tmp_script"
+        return 1
+    fi
+
+    sed -i 's/\r$//' "$tmp_script"
+
+    local first_line=""
+    first_line="$(head -n 1 "$tmp_script" 2>/dev/null || true)"
+    if [[ "$first_line" != "#!/usr/bin/env bash"* ]]; then
+        print_err "下载内容不是有效的 Bash 脚本（可能返回了网页），已安全中止更新"
+        rm -f "$tmp_script"
+        return 1
+    fi
+
+    if ! bash -n "$tmp_script" >/dev/null 2>&1; then
+        print_err "下载的新脚本语法校验未通过，已安全中止更新："
+        bash -n "$tmp_script" || true
+        rm -f "$tmp_script"
+        return 1
+    fi
+
+    local new_ver=""
+    new_ver="$(grep -m1 '^readonly SCRIPT_VERSION=' "$tmp_script" 2>/dev/null | cut -d'"' -f2 || true)"
+    new_ver="${new_ver:-未知版本}"
+
+    if [[ -f "$SHORTCUT_PATH" ]] && cmp -s "$tmp_script" "$SHORTCUT_PATH" 2>/dev/null; then
+        print_ok "当前已经是最新版本 (${SCRIPT_VERSION})，无需更新！"
+        rm -f "$tmp_script"
+        return 0
+    fi
+
+    if ! cp -f "$tmp_script" "$SHORTCUT_PATH" || ! chmod +x "$SHORTCUT_PATH"; then
+        print_err "更新 ${SHORTCUT_PATH} 失败，请检查文件权限"
+        rm -f "$tmp_script"
+        return 1
+    fi
+
+    local self_path="${BASH_SOURCE[0]:-}"
+    if [[ -n "$self_path" && -e "$self_path" ]]; then
+        local resolved_self=""
+        local resolved_target=""
+        resolved_self="$(readlink -f "$self_path" 2>/dev/null || echo "$self_path")"
+        resolved_target="$(readlink -f "$SHORTCUT_PATH" 2>/dev/null || echo "$SHORTCUT_PATH")"
+        if [[ "$resolved_self" != "$resolved_target" && -w "$resolved_self" ]]; then
+            cp -f "$tmp_script" "$resolved_self" && chmod +x "$resolved_self" || true
+        fi
+    fi
+
+    rm -f "$tmp_script"
+    print_ok "脚本更新完成：${SCRIPT_VERSION} -> ${new_ver}，即将自动重新打开新版菜单..."
+    sleep 1
+    exec "$SHORTCUT_PATH"
+}
+
+uninstall_self_script() {
+    echo "=== 卸载脚本 ==="
+    print_info "注意：此操作仅删除本管理脚本（不会卸载 Caddy，也不会删除配置、证书和网站文件）。"
+    echo ""
+
+    local answer=""
+    read -r -p "是否确认卸载脚本？[y/N]: " answer || exit 0
+    if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+        print_info "已取消卸载（仅输入 y 或 Y 才会删除）"
+        return 0
+    fi
+
+    local self_path="${BASH_SOURCE[0]:-}"
+    local resolved_self=""
+    if [[ -n "$self_path" ]]; then
+        resolved_self="$(readlink -f "$self_path" 2>/dev/null || echo "$self_path")"
+    fi
+
+    if [[ -e "$SHORTCUT_PATH" ]]; then
+        rm -f "$SHORTCUT_PATH"
+        print_ok "已删除快捷命令：${SHORTCUT_PATH}"
+    fi
+
+    if [[ -n "$resolved_self" && "$resolved_self" != "$SHORTCUT_PATH" && -f "$resolved_self" ]]; then
+        rm -f "$resolved_self"
+        print_ok "已删除脚本文件：${resolved_self}"
+    fi
+
+    hash -r 2>/dev/null || true
+    print_ok "脚本已卸载完成。"
+    exit 0
+}
+
+# ------------------------------
 # 主菜单
 # ------------------------------
 
@@ -1454,7 +1570,7 @@ main_menu() {
         cur_webroot="$(parse_current_webroot)"
 
         printf "%b================================================%b\n" "${CYAN}" "${NC}"
-        printf "%b        Caddy 管理脚本 (Reality 自偷专用)%b\n" "${BOLD}" "${NC}"
+        printf "%b     Caddy 管理脚本 %s (Reality 自偷专用)%b\n" "${BOLD}" "${SCRIPT_VERSION}" "${NC}"
         printf "%b================================================%b\n" "${CYAN}" "${NC}"
         printf "  运行状态 : %b  |  版本 : %s\n" "$(get_caddy_status_text)" "$(get_caddy_version)"
         printf "  当前域名 : %-18s |  端口 : 127.0.0.1:%s\n" "${cur_domain:-未配置}" "$cur_port"
@@ -1466,10 +1582,12 @@ main_menu() {
         echo "  3. 静态网站部署 (GitHub 拉取/更新)"
         echo "  4. 服务控制 (启动 / 重启 / 重载 / 停止)"
         echo "  5. 一键体检 & 排障日志"
+        echo "  6. 更新脚本"
+        echo "  7. 卸载脚本"
         echo "------------------------------------------------"
         echo "  0. 退出脚本  (快捷命令: cm)"
         echo "================================================"
-        read -r -p "请输入数字 [0-5]: " choice || exit 0
+        read -r -p "请输入数字 [0-7]: " choice || exit 0
         echo ""
         case "$choice" in
             1) menu_install ;;
@@ -1477,8 +1595,10 @@ main_menu() {
             3) menu_website ;;
             4) menu_service ;;
             5) menu_diagnostics ;;
+            6) self_update_script; pause ;;
+            7) uninstall_self_script; pause ;;
             0) echo "已退出，以后输入 cm 可随时再次打开。"; exit 0 ;;
-            *) print_warn "无效输入，请输入 0 到 5"; sleep 1 ;;
+            *) print_warn "无效输入，请输入 0 到 7"; sleep 1 ;;
         esac
     done
 }
